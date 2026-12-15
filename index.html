@@ -2131,8 +2131,84 @@
 
         // ==================== EVENT LISTENERS ====================
 
+        function switchView(viewName) {
+            activeView = viewName;
+            const titles = {
+                inicio: 'Inicio',
+                diferidos: 'Diferidos',
+                proyeccion: 'Proyección 12 Meses',
+                ajustes: 'Ajustes'
+            };
+            document.getElementById('header-view-title').textContent = titles[viewName] || 'Inicio';
+
+            document.querySelectorAll('.view-section').forEach(sec => {
+                sec.classList.toggle('hidden', sec.id !== `view-${viewName}`);
+            });
+
+            document.querySelectorAll('.nav-tab').forEach(tab => {
+                const isActive = tab.dataset.view === viewName;
+                tab.classList.toggle('text-indigo-600', isActive);
+                tab.classList.toggle('text-slate-400', !isActive);
+                const label = tab.querySelector('span');
+                if (label) {
+                    label.classList.toggle('font-bold', isActive);
+                    label.classList.toggle('font-semibold', !isActive);
+                }
+            });
+
+            const main = document.getElementById('main-content');
+            if (main) main.scrollTop = 0;
+
+            if (viewName === 'inicio') renderInicioChart(calculateFlow(selectedMonth, true));
+            if (viewName === 'proyeccion') renderProyeccion();
+        }
+
         function initEvents() {
             // Botón rápido Sol/Luna en cabecera
+            document.getElementById('btn-theme-toggle').addEventListener('click', () => {
+                applyTheme(isDarkTheme ? 'light' : 'dark');
+            });
+
+            // Selector de apariencia (Claro / Oscuro / Automático) en Ajustes
+            document.querySelectorAll('.theme-choice-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    applyTheme(btn.dataset.themeChoice);
+                });
+            });
+
+            // Navegación inferior (Inicio, Diferidos, Proyección, Ajustes)
+            document.querySelectorAll('.nav-tab').forEach(tab => {
+                tab.addEventListener('click', () => {
+                    switchView(tab.dataset.view);
+                });
+            });
+
+            // Botón central (+) Registro rápido
+            document.getElementById('btn-fab-quick').addEventListener('click', () => {
+                openSheet('sheet-quick-menu');
+            });
+
+            // Selector de mes/año en cabecera
+            document.getElementById('btn-prev-month').addEventListener('click', () => {
+                selectedMonth = addMonths(selectedMonth, -1);
+                renderAll();
+            });
+            document.getElementById('btn-next-month').addEventListener('click', () => {
+                selectedMonth = addMonths(selectedMonth, 1);
+                renderAll();
+            });
+            document.getElementById('btn-reset-month').addEventListener('click', () => {
+                selectedMonth = DEFAULT_MONTH;
+                renderAll();
+            });
+
+            // Botón aceptar del Bottom Sheet de confirmación
+            document.getElementById('btn-confirm-accept').addEventListener('click', () => {
+                const action = confirmAction;
+                closeConfirmSheet();
+                if (typeof action === 'function') action();
+            });
+
             // Form Tarjeta (Corte y Pago)
             document.getElementById('form-card').addEventListener('submit', e => {
                 e.preventDefault();
@@ -2140,56 +2216,74 @@
                 const name = document.getElementById('card-name').value.trim();
                 const cutoffDay = Math.min(31, Math.max(1, parseInt(document.getElementById('card-cutoff').value, 10) || 15));
                 const paymentDay = Math.min(31, Math.max(1, parseInt(document.getElementById('card-payment').value, 10) || 5));
+
                 if (!name) return;
 
                 if (id) {
-                    const idx = state.cards.findIndex(c => c.id === id);
-                    if (idx !== -1) {
-                        const oldName = state.cards[idx].name;
-                        state.cards[idx] = { id, name, cutoffDay, paymentDay };
+                    const card = state.cards.find(c => c.id === id);
+                    if (card) {
+                        const oldName = card.name;
+                        card.name = name;
+                        card.cutoffDay = cutoffDay;
+                        card.paymentDay = paymentDay;
+
+                        // Sincronizar cambio de nombre en diferidos y estados de cuenta
                         if (oldName !== name) {
-                            state.installments.forEach(inst => { if (inst.card === oldName) inst.card = name; });
-                            state.cardStatements.forEach(st => { if (st.cardName === oldName) st.cardName = name; });
+                            state.installments.forEach(inst => {
+                                if (inst.card === oldName) inst.card = name;
+                            });
+                            state.cardStatements.forEach(stmt => {
+                                if (stmt.cardName === oldName) stmt.cardName = name;
+                            });
+                            if (selectedCardFilter === oldName) selectedCardFilter = name;
                         }
                     }
                     showToast('Tarjeta actualizada');
                 } else {
-                    if (state.cards.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                    const exists = state.cards.some(c => c.name.toLowerCase() === name.toLowerCase());
+                    if (exists) {
                         showToast('Ya existe una tarjeta con ese nombre', true);
                         return;
                     }
                     state.cards.push({ id: generateId(), name, cutoffDay, paymentDay });
                     showToast('Tarjeta agregada');
                 }
+
                 saveState();
                 closeAllSheets();
                 renderAll();
             });
 
-            // Form Cuota a Pagar de Tarjeta (sin duplicar diferidos)
+            // Cuota a pagar de tarjeta (Estado de cuenta sin duplicar diferidos)
             document.getElementById('stmt-card-select').addEventListener('change', loadStatementFieldsForSelectedCard);
             document.getElementById('stmt-total').addEventListener('input', updateStatementPreview);
+
             document.getElementById('btn-clear-statement').addEventListener('click', () => {
                 const cardName = document.getElementById('stmt-card-select').value;
-                state.cardStatements = state.cardStatements.filter(s => !(s.cardName === cardName && s.monthKey === selectedMonth));
+                state.cardStatements = state.cardStatements.filter(
+                    s => !(s.cardName === cardName && s.monthKey === selectedMonth)
+                );
                 saveState();
                 closeAllSheets();
                 renderAll();
-                showToast('Cuota restablecida a solo diferidos');
+                showToast('Cuota de tarjeta eliminada');
             });
+
             document.getElementById('form-card-statement').addEventListener('submit', e => {
                 e.preventDefault();
                 const cardName = document.getElementById('stmt-card-select').value;
                 const statementTotal = Math.max(0, parseFloat(document.getElementById('stmt-total').value) || 0);
                 const paid = document.getElementById('stmt-paid').checked;
 
-                const idx = state.cardStatements.findIndex(s => s.cardName === cardName && s.monthKey === selectedMonth);
-                const record = { cardName, monthKey: selectedMonth, statementTotal: Number(statementTotal.toFixed(2)), paid };
-                if (idx !== -1) {
-                    state.cardStatements[idx] = record;
+                const idx = state.cardStatements.findIndex(
+                    s => s.cardName === cardName && s.monthKey === selectedMonth
+                );
+                if (idx >= 0) {
+                    state.cardStatements[idx] = { cardName, monthKey: selectedMonth, statementTotal, paid };
                 } else {
-                    state.cardStatements.push(record);
+                    state.cardStatements.push({ cardName, monthKey: selectedMonth, statementTotal, paid });
                 }
+
                 saveState();
                 closeAllSheets();
                 renderAll();
@@ -2200,53 +2294,63 @@
             document.getElementById('form-variable').addEventListener('submit', e => {
                 e.preventDefault();
                 const name = document.getElementById('var-name').value.trim();
-                const amount = parseFloat(document.getElementById('var-amount').value);
+                const amount = parseFloat(document.getElementById('var-amount').value) || 0;
                 const category = document.getElementById('var-category').value;
                 const date = document.getElementById('var-date').value;
-                if (!name || isNaN(amount) || amount <= 0) return;
+                if (!name || amount <= 0) return;
 
                 const monthKey = date ? date.slice(0, 7) : selectedMonth;
-                state.variableExpenses.push({ id: generateId(), name, category, amount, date, monthKey });
+                state.variableExpenses.push({
+                    id: generateId(),
+                    name,
+                    amount,
+                    category,
+                    date,
+                    monthKey
+                });
+
                 saveState();
                 closeAllSheets();
                 renderAll();
                 showToast('Gasto registrado');
             });
 
-            // Form Diferido
+            // Form Diferido (interacciones de cálculo)
             document.getElementById('inst-card-select').addEventListener('change', e => {
-                const custom = document.getElementById('inst-card-custom');
-                if (e.target.value === '__custom__') {
-                    custom.classList.remove('hidden');
-                    custom.focus();
-                } else {
-                    custom.classList.add('hidden');
-                }
+                const customInput = document.getElementById('inst-card-custom');
+                const isCustom = e.target.value === '__custom__';
+                customInput.classList.toggle('hidden', !isCustom);
+                customInput.required = isCustom;
+                if (isCustom) customInput.focus();
             });
-            document.querySelectorAll('input[name="inst-interest-mode"]').forEach(r => {
-                r.addEventListener('change', () => updateInstallmentPreview());
-            });
+
             document.getElementById('inst-total').addEventListener('input', () => updateInstallmentPreview());
             document.getElementById('inst-months').addEventListener('input', () => updateInstallmentPreview());
-            document.getElementById('inst-annual-rate').addEventListener('input', () => updateInstallmentPreview('rate'));
+            document.getElementById('inst-annual-rate').addEventListener('input', () => updateInstallmentPreview());
             document.getElementById('inst-monthly-manual').addEventListener('input', () => updateInstallmentPreview('manual'));
+            document.querySelectorAll('input[name="inst-interest-mode"]').forEach(radio => {
+                radio.addEventListener('change', () => updateInstallmentPreview());
+            });
 
             document.getElementById('form-installment').addEventListener('submit', e => {
                 e.preventDefault();
                 const id = document.getElementById('inst-id').value;
                 const description = document.getElementById('inst-desc').value.trim();
-                const cardSel = document.getElementById('inst-card-select').value;
-                const card = cardSel === '__custom__'
-                    ? (document.getElementById('inst-card-custom').value.trim() || 'Otra')
-                    : cardSel;
+                const selectVal = document.getElementById('inst-card-select').value;
+                const card = selectVal === '__custom__'
+                    ? document.getElementById('inst-card-custom').value.trim()
+                    : selectVal;
                 const startMonth = document.getElementById('inst-start-month').value;
-                const totalAmount = parseFloat(document.getElementById('inst-total').value);
+                const totalAmount = parseFloat(document.getElementById('inst-total').value) || 0;
                 const months = Math.max(1, parseInt(document.getElementById('inst-months').value, 10) || 1);
                 const hasInterest = document.querySelector('input[name="inst-interest-mode"]:checked').value === 'interest';
                 const annualRate = hasInterest ? (parseFloat(document.getElementById('inst-annual-rate').value) || 0) : 0;
                 const monthlyPayment = updateInstallmentPreview(hasInterest && !annualRate ? 'manual' : null);
 
-                if (!description || !startMonth || isNaN(totalAmount) || monthlyPayment <= 0) return;
+                if (!description || !card || !startMonth || totalAmount <= 0 || monthlyPayment <= 0) {
+                    showToast('Completa todos los campos del diferido', true);
+                    return;
+                }
 
                 const payload = {
                     id: id || generateId(),
@@ -2262,12 +2366,13 @@
 
                 if (id) {
                     const idx = state.installments.findIndex(i => i.id === id);
-                    if (idx !== -1) state.installments[idx] = payload;
+                    if (idx >= 0) state.installments[idx] = payload;
                     showToast('Diferido actualizado');
                 } else {
                     state.installments.push(payload);
-                    showToast('Diferido agregado');
+                    showToast('Diferido guardado');
                 }
+
                 ensureCardsSynced();
                 saveState();
                 closeAllSheets();
@@ -2279,17 +2384,21 @@
                 e.preventDefault();
                 const id = document.getElementById('inc-id').value;
                 const name = document.getElementById('inc-name').value.trim();
-                const amount = parseFloat(document.getElementById('inc-amount').value);
-                if (!name || isNaN(amount) || amount <= 0) return;
+                const amount = parseFloat(document.getElementById('inc-amount').value) || 0;
+                if (!name || amount <= 0) return;
 
                 if (id) {
-                    const idx = state.incomes.findIndex(i => i.id === id);
-                    if (idx !== -1) state.incomes[idx] = { id, name, amount };
+                    const item = state.incomes.find(i => i.id === id);
+                    if (item) {
+                        item.name = name;
+                        item.amount = amount;
+                    }
                     showToast('Ingreso actualizado');
                 } else {
                     state.incomes.push({ id: generateId(), name, amount });
                     showToast('Ingreso agregado');
                 }
+
                 saveState();
                 closeAllSheets();
                 renderAll();
@@ -2300,24 +2409,29 @@
                 e.preventDefault();
                 const id = document.getElementById('fix-id').value;
                 const name = document.getElementById('fix-name').value.trim();
-                const amount = parseFloat(document.getElementById('fix-amount').value);
+                const amount = parseFloat(document.getElementById('fix-amount').value) || 0;
                 const category = document.getElementById('fix-category').value;
-                if (!name || isNaN(amount) || amount <= 0) return;
+                if (!name || amount <= 0) return;
 
                 if (id) {
-                    const idx = state.fixedExpenses.findIndex(f => f.id === id);
-                    if (idx !== -1) state.fixedExpenses[idx] = { id, name, category, amount };
+                    const item = state.fixedExpenses.find(f => f.id === id);
+                    if (item) {
+                        item.name = name;
+                        item.amount = amount;
+                        item.category = category;
+                    }
                     showToast('Gasto fijo actualizado');
                 } else {
-                    state.fixedExpenses.push({ id: generateId(), name, category, amount });
+                    state.fixedExpenses.push({ id: generateId(), name, amount, category });
                     showToast('Gasto fijo agregado');
                 }
+
                 saveState();
                 closeAllSheets();
                 renderAll();
             });
 
-            // Meta de Ahorro
+            // Guardar Meta de Ahorro
             document.getElementById('btn-save-savings').addEventListener('click', () => {
                 const type = document.getElementById('settings-savings-type').value;
                 const value = Math.max(0, parseFloat(document.getElementById('settings-savings-value').value) || 0);
@@ -2329,14 +2443,20 @@
 
             // Exportar JSON
             document.getElementById('btn-export-json').addEventListener('click', () => {
-                const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `flujoclaro_respaldo_${selectedMonth}.json`;
-                a.click();
-                URL.revokeObjectURL(url);
-                showToast('Respaldo exportado');
+                try {
+                    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `flujoclaro_respaldo_${selectedMonth}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    showToast('Respaldo exportado');
+                } catch (err) {
+                    showToast('Error al exportar respaldo', true);
+                }
             });
 
             // Importar JSON
@@ -2346,66 +2466,77 @@
                 const reader = new FileReader();
                 reader.onload = ev => {
                     try {
-                        const data = JSON.parse(ev.target.result);
-                        if (!data || typeof data !== 'object') throw new Error();
+                        const parsed = JSON.parse(ev.target.result);
                         state = {
-                            incomes: Array.isArray(data.incomes) ? data.incomes : [],
-                            fixedExpenses: Array.isArray(data.fixedExpenses) ? data.fixedExpenses : [],
-                            savingsGoal: data.savingsGoal || { type: 'fixed', value: 0 },
-                            variableExpenses: Array.isArray(data.variableExpenses) ? data.variableExpenses : [],
-                            installments: Array.isArray(data.installments) ? data.installments : [],
-                            cards: Array.isArray(data.cards) ? data.cards : [],
-                            cardStatements: Array.isArray(data.cardStatements) ? data.cardStatements : []
+                            incomes: Array.isArray(parsed.incomes) ? parsed.incomes : [],
+                            fixedExpenses: Array.isArray(parsed.fixedExpenses) ? parsed.fixedExpenses : [],
+                            savingsGoal: parsed.savingsGoal || { type: 'fixed', value: 0 },
+                            variableExpenses: Array.isArray(parsed.variableExpenses) ? parsed.variableExpenses : [],
+                            installments: Array.isArray(parsed.installments) ? parsed.installments : [],
+                            cards: Array.isArray(parsed.cards) ? parsed.cards : [],
+                            cardStatements: Array.isArray(parsed.cardStatements) ? parsed.cardStatements : []
                         };
                         ensureCardsSynced();
                         saveState();
                         renderAll();
                         showToast('Respaldo importado');
-                    } catch {
-                        showToast('Archivo JSON inválido', true);
+                    } catch (err) {
+                        showToast('Archivo JSON no válido', true);
+                    } finally {
+                        e.target.value = '';
                     }
                 };
                 reader.readAsText(file);
-                e.target.value = '';
             });
 
-            // Cargar ejemplo
+            // Cargar datos de ejemplo
             document.getElementById('btn-load-sample').addEventListener('click', () => {
-                openConfirmSheet('Cargar datos de ejemplo', 'Se reemplazarán tus datos actuales por ejemplos de Dic 2026.', () => {
-                    state = createSampleData();
-                    selectedMonth = DEFAULT_MONTH;
-                    saveState();
-                    renderAll();
-                    showToast('Datos de ejemplo cargados');
-                });
+                openConfirmSheet(
+                    'Cargar datos de ejemplo',
+                    'Esto reemplazará tus datos actuales por el ejemplo precargado.',
+                    () => {
+                        state = createSampleData();
+                        selectedCardFilter = 'ALL';
+                        saveState();
+                        renderAll();
+                        showToast('Ejemplo cargado');
+                    }
+                );
             });
 
             // Empezar en blanco
             document.getElementById('btn-clear-all').addEventListener('click', () => {
-                openConfirmSheet('Empezar en blanco', 'Se borrarán todos tus registros para iniciar desde cero.', () => {
-                    state = {
-                        incomes: [],
-                        fixedExpenses: [],
-                        savingsGoal: { type: 'fixed', value: 0 },
-                        variableExpenses: [],
-                        installments: [],
-                        cards: [],
-                        cardStatements: []
-                    };
-                    saveState();
-                    renderAll();
-                    showToast('Aplicación en blanco');
-                });
+                openConfirmSheet(
+                    'Empezar en blanco',
+                    'Se borrarán todos tus ingresos, gastos, tarjetas y diferidos.',
+                    () => {
+                        state = {
+                            incomes: [],
+                            fixedExpenses: [],
+                            savingsGoal: { type: 'fixed', value: 0 },
+                            variableExpenses: [],
+                            installments: [],
+                            cards: [],
+                            cardStatements: []
+                        };
+                        selectedCardFilter = 'ALL';
+                        saveState();
+                        renderAll();
+                        showToast('Datos restablecidos');
+                    }
+                );
             });
         }
 
-        // ==================== ARRANQUE ====================
-        window.addEventListener('DOMContentLoaded', () => {
+        // ==================== INICIALIZACIÓN ====================
+
+        window.onload = function () {
             initTheme();
             loadState();
             initEvents();
             renderAll();
-        });
+            switchView('inicio');
+        };
     </script>
 </body>
 </html>
